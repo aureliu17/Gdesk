@@ -13,6 +13,8 @@ import 'package:flutter_hbb/desktop/pages/connection_page.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_setting_page.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_tab_page.dart';
 import 'package:flutter_hbb/desktop/widgets/update_progress.dart';
+import 'package:flutter_hbb/linkdesk/active_remote_sessions.dart';
+import 'package:flutter_hbb/linkdesk/linkdesk_home_shell.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/server_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
@@ -58,16 +60,12 @@ class _DesktopHomePageState extends State<DesktopHomePage>
   @override
   Widget build(BuildContext context) {
     super.build(context);
-    final isIncomingOnly = bind.isIncomingOnly();
     return _buildBlock(
-        child: Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        buildLeftPane(context),
-        if (!isIncomingOnly) const VerticalDivider(width: 1),
-        if (!isIncomingOnly) Expanded(child: buildRightPane(context)),
-      ],
-    ));
+      child: LinkDeskHomeShell(
+        svcStopped: svcStopped,
+        systemError: systemError,
+      ),
+    );
   }
 
   Widget _buildBlock({required Widget child}) {
@@ -854,6 +852,19 @@ class _DesktopHomePageState extends State<DesktopHomePage>
         final screenRect = parseParamScreenRect(args);
         await rustDeskWinManager.openMonitorSession(
             windowId, peerId, display, displayCount, screenRect, windowType);
+      } else if (call.method == kWindowEventRemoteSessionsChanged) {
+        try {
+          final payload = jsonDecode(call.arguments as String) as Map<String, dynamic>;
+          final wId = payload['windowId'] as int?;
+          final peers = (payload['peers'] as List<dynamic>? ?? const [])
+              .map((e) => e.toString())
+              .toList();
+          if (wId != null) {
+            ActiveRemoteSessionStore.instance.updateWindowPeers(wId, peers);
+          }
+        } catch (e) {
+          debugPrint('[LinkDesk] parse remote_sessions_changed failed: $e');
+        }
       } else if (call.method == kWindowEventRemoteWindowCoords) {
         final windowId = int.tryParse(call.arguments);
         if (windowId != null) {
