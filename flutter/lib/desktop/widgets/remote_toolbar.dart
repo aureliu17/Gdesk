@@ -929,6 +929,7 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
               ? LinkDeskAnimatedToolbarDock(
                   collapsed: collapse.isTrue,
                   edge: _toDockEdge(edge),
+                  fraction: _fraction.value,
                   expandedChild: _buildToolbar(context, edge, isHorizontal),
                   collapsedChild:
                       _buildDraggableCollapse(context, edge, isHorizontal),

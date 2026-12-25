@@ -5,18 +5,38 @@ import 'package:flutter/material.dart';
 /// Docked screen edge for [LinkDeskAnimatedToolbarDock].
 enum LinkDeskDockEdge { top, bottom, left, right }
 
-/// Apple Dynamic-Island / macOS Control-Center inspired fluid dock transition
-/// between the expanded floating glass pill and the slim edge indicator notch.
+/// Computes the exact edge-anchored [Alignment] matching `remote_toolbar.dart`'s
+/// outer `Align` so collapsing or expanding at ANY drag `fraction` (`0.0..1.0`)
+/// produces `0.0px` snap/jump when the expanded pill leaves layout at `t == 1`.
+Alignment dockAlignmentForEdge(LinkDeskDockEdge edge, double fraction) {
+  final f = (fraction.clamp(0.0, 1.0) * 2.0) - 1.0;
+  switch (edge) {
+    case LinkDeskDockEdge.top:
+      return Alignment(f, -1.0);
+    case LinkDeskDockEdge.bottom:
+      return Alignment(f, 1.0);
+    case LinkDeskDockEdge.left:
+      return Alignment(-1.0, f);
+    case LinkDeskDockEdge.right:
+      return Alignment(1.0, f);
+  }
+}
+
+/// Apple macOS Dock / Trash Genie-inspired fluid suction transition between
+/// the expanded floating glass toolbar pill and the slim edge indicator notch.
 ///
 /// Key UX properties:
-/// - **Edge-anchored spring feel**: expands smoothly out from the docked edge
-///   (`320ms`, `Cubic(0.16, 1.0, 0.30, 1.0)`) and tucks back smoothly into the
-///   edge (`260ms`, `Cubic(0.32, 0.0, 0.22, 1.0)`), handling mid-flight
-///   interruptions seamlessly without snapping.
+/// - **Exact fraction-synced anchor (`0.0px` snap)**: internal `Stack` and
+///   suction transforms share `dockAlignmentForEdge(edge, fraction)` with the
+///   outer `Align`. Dragging to far-left (`0.0`), far-right (`1.0`), or any
+///   arbitrary offset collapses directly into that exact spot with zero flash.
+/// - **Genie / Trash-suction feel**: elements inside the toolbar smoothly scale
+///   down non-uniformly into the docked notch (`1.0 -> 0.18` along the bar
+///   axis, `1.0 -> 0.34` into the bezel) with subtle 3D perspective tilt,
+///   while the collapsed notch morphs seamlessly from the shrinking silhouette.
 /// - **Zero idle GPU/hit-test bloat**: when settled expanded (`t == 0`), the
 ///   collapsed notch is `Offstage`; when settled collapsed (`t == 1`), the
-///   expanded glass pill (and its `BackdropFilter`) is `Offstage`, leaving
-///   exact layout bounds for hit-testing and drag-preview measurement.
+///   expanded glass pill (and its `BackdropFilter`) is `Offstage`.
 class LinkDeskAnimatedToolbarDock extends StatefulWidget {
   const LinkDeskAnimatedToolbarDock({
     super.key,
@@ -24,24 +44,26 @@ class LinkDeskAnimatedToolbarDock extends StatefulWidget {
     required this.edge,
     required this.expandedChild,
     required this.collapsedChild,
-    this.expandDuration = const Duration(milliseconds: 320),
-    this.collapseDuration = const Duration(milliseconds: 260),
+    this.fraction = 0.5,
+    this.expandDuration = const Duration(milliseconds: 360),
+    this.collapseDuration = const Duration(milliseconds: 300),
     this.onAnimationSettled,
   });
 
   final bool collapsed;
   final LinkDeskDockEdge edge;
+  final double fraction;
   final Widget expandedChild;
   final Widget collapsedChild;
   final Duration expandDuration;
   final Duration collapseDuration;
   final VoidCallback? onAnimationSettled;
 
-  /// Apple fluid spring-out deceleration (snappy takeoff, silky velvet settle).
-  static const Curve expandCurve = Cubic(0.16, 1.0, 0.30, 1.0);
+  /// Apple fluid spring-out deceleration (lively takeoff, silky velvet settle).
+  static const Curve expandCurve = Cubic(0.16, 1.0, 0.28, 1.0);
 
-  /// Smooth macOS tuck-away curve back into the screen bezel.
-  static const Curve collapseCurve = Cubic(0.32, 0.0, 0.22, 1.0);
+  /// Apple Genie / Trash suction curve (smooth anticipation -> swift tuck-in).
+  static const Curve collapseCurve = Cubic(0.36, 0.0, 0.16, 1.0);
 
   @override
   State<LinkDeskAnimatedToolbarDock> createState() =>
@@ -96,51 +118,96 @@ class _LinkDeskAnimatedToolbarDockState
     super.dispose();
   }
 
-  Alignment _edgeAlignment(LinkDeskDockEdge edge) {
-    switch (edge) {
+  bool get _isHorizontal =>
+      widget.edge == LinkDeskDockEdge.top ||
+      widget.edge == LinkDeskDockEdge.bottom;
+
+  /// Builds the Genie-inspired suction matrix: smooth non-uniform compression
+  /// toward the edge notch + subtle 3D perspective fold into the screen bezel.
+  Matrix4 _buildSuctionMatrix(double t) {
+    final longScale = ui.lerpDouble(1.0, 0.18, t)!;
+    final crossScale = ui.lerpDouble(1.0, 0.34, t)!;
+    final scaleX = _isHorizontal ? longScale : crossScale;
+    final scaleY = _isHorizontal ? crossScale : longScale;
+    final tiltRad = 0.22 * t;
+
+    final m = Matrix4.identity()..setEntry(3, 2, 0.0014);
+    switch (widget.edge) {
       case LinkDeskDockEdge.top:
-        return Alignment.topCenter;
+        m.translate(0.0, -6.0 * t);
+        m.rotateX(-tiltRad);
+        break;
       case LinkDeskDockEdge.bottom:
-        return Alignment.bottomCenter;
+        m.translate(0.0, 6.0 * t);
+        m.rotateX(tiltRad);
+        break;
       case LinkDeskDockEdge.left:
-        return Alignment.centerLeft;
+        m.translate(-6.0 * t, 0.0);
+        m.rotateY(tiltRad);
+        break;
       case LinkDeskDockEdge.right:
-        return Alignment.centerRight;
+        m.translate(6.0 * t, 0.0);
+        m.rotateY(-tiltRad);
+        break;
     }
+    m.scale(scaleX, scaleY, 1.0);
+    return m;
   }
 
-  Offset _retractOffset(LinkDeskDockEdge edge, double px) {
-    switch (edge) {
+  /// Builds the collapsed notch morph matrix: receives the shrinking pill
+  /// silhouette from slightly wider (`1.55 -> 1.0`) and tucks cleanly into the
+  /// bezel with zero lateral drift at `t == 1.0`.
+  Matrix4 _buildNotchMorphMatrix(double handleT) {
+    final easeOut = Curves.easeOutCubic.transform(handleT);
+    final longScale = ui.lerpDouble(1.55, 1.0, easeOut)!;
+    final crossScale = ui.lerpDouble(0.62, 1.0, easeOut)!;
+    final scaleX = _isHorizontal ? longScale : crossScale;
+    final scaleY = _isHorizontal ? crossScale : longScale;
+
+    final m = Matrix4.identity();
+    final bezelPull = 3.0 * (1.0 - easeOut);
+    switch (widget.edge) {
       case LinkDeskDockEdge.top:
-        return Offset(0, -px);
+        m.translate(0.0, -bezelPull);
+        break;
       case LinkDeskDockEdge.bottom:
-        return Offset(0, px);
+        m.translate(0.0, bezelPull);
+        break;
       case LinkDeskDockEdge.left:
-        return Offset(-px, 0);
+        m.translate(-bezelPull, 0.0);
+        break;
       case LinkDeskDockEdge.right:
-        return Offset(px, 0);
+        m.translate(bezelPull, 0.0);
+        break;
     }
+    m.scale(scaleX, scaleY, 1.0);
+    return m;
   }
 
   @override
   Widget build(BuildContext context) {
-    final anchor = _edgeAlignment(widget.edge);
+    final anchor = dockAlignmentForEdge(widget.edge, widget.fraction);
     return AnimatedBuilder(
       animation: _controller,
       builder: (context, _) {
-        final t = _controller.value;
+        final t = _controller.value.clamp(0.0, 1.0);
 
-        // Expanded frosted pill: glides & scales smoothly into the docked edge.
-        final expandedOpacity = (1.0 - (t / 0.72)).clamp(0.0, 1.0);
-        final expandedScale = ui.lerpDouble(1.0, 0.86, t)!;
-        final expandedOffset = _retractOffset(widget.edge, 14.0 * t);
+        // Keep toolbar elements crisp through the first half of shrinking so
+        // the user genuinely sees every icon scale smoothly into the notch,
+        // then dissolve seamlessly in the tail half (`0.52 -> 0.94`).
+        final double expandedOpacity;
+        if (t <= 0.52) {
+          expandedOpacity = ui.lerpDouble(1.0, 0.86, t / 0.52)!;
+        } else {
+          final fadeT = ((t - 0.52) / 0.42).clamp(0.0, 1.0);
+          expandedOpacity =
+              ui.lerpDouble(0.86, 0.0, Curves.easeInQuad.transform(fadeT))!;
+        }
 
-        // Collapsed slim notch: emerges smoothly out of the bezel in the
-        // second half of collapse, and yields rapidly on expand.
-        final handleT = ((t - 0.38) / 0.62).clamp(0.0, 1.0);
-        final handleOpacity = handleT;
-        final handleScale = ui.lerpDouble(0.76, 1.0, handleT)!;
-        final handleOffset = _retractOffset(widget.edge, 6.0 * (1.0 - handleT));
+        // Collapsed slim notch morphs smoothly in during the second half of
+        // collapse (`0.46 -> 1.0`) directly at the exact `anchor` coordinates.
+        final handleT = ((t - 0.46) / 0.54).clamp(0.0, 1.0);
+        final handleOpacity = Curves.easeOutCubic.transform(handleT);
 
         return Stack(
           alignment: anchor,
@@ -150,15 +217,12 @@ class _LinkDeskAnimatedToolbarDockState
               offstage: t >= 1.0,
               child: IgnorePointer(
                 ignoring: t > 0.15,
-                child: Transform.translate(
-                  offset: expandedOffset,
-                  child: Transform.scale(
-                    scale: expandedScale,
-                    alignment: anchor,
-                    child: Opacity(
-                      opacity: expandedOpacity,
-                      child: widget.expandedChild,
-                    ),
+                child: Transform(
+                  alignment: anchor,
+                  transform: _buildSuctionMatrix(t),
+                  child: Opacity(
+                    opacity: expandedOpacity.clamp(0.0, 1.0),
+                    child: widget.expandedChild,
                   ),
                 ),
               ),
@@ -166,16 +230,13 @@ class _LinkDeskAnimatedToolbarDockState
             Offstage(
               offstage: t <= 0.0,
               child: IgnorePointer(
-                ignoring: t < 0.75,
-                child: Transform.translate(
-                  offset: handleOffset,
-                  child: Transform.scale(
-                    scale: handleScale,
-                    alignment: anchor,
-                    child: Opacity(
-                      opacity: handleOpacity,
-                      child: widget.collapsedChild,
-                    ),
+                ignoring: t < 0.72,
+                child: Transform(
+                  alignment: anchor,
+                  transform: _buildNotchMorphMatrix(handleT),
+                  child: Opacity(
+                    opacity: handleOpacity.clamp(0.0, 1.0),
+                    child: widget.collapsedChild,
                   ),
                 ),
               ),
