@@ -26,7 +26,8 @@ class QuickFolderShortcut {
 }
 
 /// Ordered candidate directories for dropping local files onto a remote desktop
-/// canvas: prefers the remote Desktop folder first, then falls back to home.
+/// canvas: prefers standard Desktop, checks OneDrive-redirected Desktop on
+/// Windows, then falls back to the remote user home directory.
 List<({String label, String path})> resolveRemoteDropCandidates(
   String remoteHome, {
   required bool isRemoteWindows,
@@ -37,11 +38,59 @@ List<({String label, String path})> resolveRemoteDropCandidates(
   final trimmed = home.endsWith(sep) && home.length > 1
       ? home.substring(0, home.length - 1)
       : home;
-  final desktopPath = '$trimmed${sep}Desktop';
   return [
-    (label: '对方桌面', path: desktopPath),
+    (label: '对方桌面', path: '$trimmed${sep}Desktop'),
+    if (isRemoteWindows)
+      (label: '对方桌面', path: '$trimmed${sep}OneDrive${sep}Desktop'),
     (label: '对方主目录', path: home),
   ];
+}
+
+/// Probes candidate drop folders and picks the best reachable destination:
+/// - Prefers a non-empty Desktop folder;
+/// - If standard Desktop is missing or empty on Windows and `OneDrive\Desktop`
+///   is populated (OneDrive Known Folder Move), prefers `OneDrive\Desktop`;
+/// - Otherwise falls back to whichever Desktop exists, or remote home.
+Future<({String label, String path})> selectBestRemoteDropTarget({
+  required String remoteHome,
+  required bool isRemoteWindows,
+  required Future<int?> Function(String path) probeEntryCount,
+}) async {
+  final candidates = resolveRemoteDropCandidates(
+    remoteHome,
+    isRemoteWindows: isRemoteWindows,
+  );
+  if (candidates.isEmpty) {
+    return (label: '对方主目录', path: remoteHome);
+  }
+  final desktopCandidates = candidates.sublist(0, candidates.length - 1);
+  final homeFallback = candidates.last;
+
+  ({String label, String path})? firstReachableEmptyDesktop;
+  for (final candidate in desktopCandidates) {
+    final entryCount = await probeEntryCount(candidate.path);
+    if (entryCount == null) continue;
+    if (entryCount > 0) {
+      return candidate;
+    }
+    firstReachableEmptyDesktop ??= candidate;
+  }
+  return firstReachableEmptyDesktop ?? homeFallback;
+}
+
+/// Returns true when a transfer job error indicates the background file
+/// channel itself dropped and should be torn down for clean reconnect.
+bool isChannelDisconnectError(String error) {
+  final lower = error.trim().toLowerCase();
+  if (lower.isEmpty) return false;
+  return lower.contains('reset') ||
+      lower.contains('closed') ||
+      lower.contains('disconnect') ||
+      lower.contains('broken pipe') ||
+      lower.contains('eof') ||
+      lower.contains('timeout') ||
+      lower.contains('timed out') ||
+      lower.contains('connection aborted');
 }
 
 /// Builds everyday quick-jump folders (Home, Desktop, Downloads, Documents)
@@ -195,6 +244,7 @@ class RemoteDropTransferController {
   String _resolvedTargetPath = '';
   String _resolvedTargetLabel = '对方桌面';
   bool _resolvedTargetWindows = false;
+  DateTime? _lastChannelHealthyAt;
   final Set<int> _trackedJobIds = <int>{};
   String _batchFirstName = '';
   int _batchItemCount = 0;
@@ -271,14 +321,34 @@ class RemoteDropTransferController {
 
   Future<bool> _ensureTransferChannelReady() async {
     if (_transferFfi != null && _resolvedTargetPath.isNotEmpty) {
-      return true;
+      final existing = _transferFfi!;
+      if (existing.closed) {
+        await _closeChannel();
+      } else {
+        final stale = _lastChannelHealthyAt == null ||
+            DateTime.now().difference(_lastChannelHealthyAt!) >
+                const Duration(seconds: 8);
+        if (!stale) return true;
+        try {
+          await existing.fileModel.fileFetcher
+              .fetchDirectory(_resolvedTargetPath, false, false)
+              .timeout(const Duration(seconds: 2));
+          _lastChannelHealthyAt = DateTime.now();
+          return true;
+        } catch (_) {
+          // Stale or severed background channel — rebuild cleanly below.
+          await _closeChannel();
+        }
+      }
     }
     if (_starting) {
       // Wait briefly if another drop triggered channel setup concurrently.
       for (var i = 0; i < 60 && _starting && !_disposed; i++) {
         await Future.delayed(const Duration(milliseconds: 150));
       }
-      return _transferFfi != null && _resolvedTargetPath.isNotEmpty;
+      return _transferFfi != null &&
+          !_transferFfi!.closed &&
+          _resolvedTargetPath.isNotEmpty;
     }
 
     _starting = true;
@@ -347,30 +417,26 @@ class RemoteDropTransferController {
           parentFfi.ffiModel.pi.platform == kPeerPlatformWindows ||
               remoteHome.contains(r':\');
       _resolvedTargetWindows = remoteIsWin;
-      final candidates = resolveRemoteDropCandidates(
-        remoteHome,
-        isRemoteWindows: remoteIsWin,
-      );
 
-      // Probe Desktop first so dropped files land right on the visible desktop;
-      // fall back cleanly to remote home if Desktop does not exist.
-      var chosenPath = remoteHome;
-      var chosenLabel = '对方主目录';
-      if (candidates.isNotEmpty) {
-        final desktopCandidate = candidates.first;
-        try {
-          await f.fileModel.fileFetcher
-              .fetchDirectory(desktopCandidate.path, false, false)
-              .timeout(const Duration(seconds: 3));
-          chosenPath = desktopCandidate.path;
-          chosenLabel = desktopCandidate.label;
-        } catch (_) {
-          chosenPath = remoteHome;
-          chosenLabel = '对方主目录';
-        }
-      }
-      _resolvedTargetPath = chosenPath;
-      _resolvedTargetLabel = chosenLabel;
+      // Probe standard Desktop and OneDrive-redirected Desktop (Windows),
+      // falling back cleanly to remote home if neither is available.
+      final chosen = await selectBestRemoteDropTarget(
+        remoteHome: remoteHome,
+        isRemoteWindows: remoteIsWin,
+        probeEntryCount: (dirPath) async {
+          try {
+            final fd = await f.fileModel.fileFetcher
+                .fetchDirectory(dirPath, false, false)
+                .timeout(const Duration(seconds: 3));
+            return fd.entries.length;
+          } catch (_) {
+            return null;
+          }
+        },
+      );
+      _resolvedTargetPath = chosen.path;
+      _resolvedTargetLabel = chosen.label;
+      _lastChannelHealthyAt = DateTime.now();
       return true;
     } finally {
       _starting = false;
@@ -418,6 +484,7 @@ class RemoteDropTransferController {
     if (activeCount > 0) {
       _autoDismissTimer?.cancel();
       _idleCloseTimer?.cancel();
+      _lastChannelHealthyAt = DateTime.now();
       snapshot.value = DropTransferProgressSnapshot(
         phase: DropTransferPhase.transferring,
         itemCount: tracked.length,
@@ -441,11 +508,17 @@ class RemoteDropTransferController {
         targetLabel: _resolvedTargetLabel,
         errorMessage: lastErr.isNotEmpty ? '传输失败：$lastErr' : '传输失败或已取消',
       );
+      _trackedJobIds.clear();
       _scheduleAutoDismiss(const Duration(seconds: 5));
-      _scheduleIdleClose();
+      if (isChannelDisconnectError(lastErr) || f.closed) {
+        unawaited(_closeChannel());
+      } else {
+        _scheduleIdleClose();
+      }
       return;
     }
 
+    _lastChannelHealthyAt = DateTime.now();
     snapshot.value = DropTransferProgressSnapshot(
       phase: DropTransferPhase.completed,
       itemCount: tracked.length,
@@ -512,6 +585,7 @@ class RemoteDropTransferController {
     final f = _transferFfi;
     _transferFfi = null;
     _resolvedTargetPath = '';
+    _lastChannelHealthyAt = null;
     if (f != null) {
       try {
         await f.fileModel.close();

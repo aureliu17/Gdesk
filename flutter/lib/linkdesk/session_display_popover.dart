@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
@@ -50,6 +51,7 @@ class _SessionDisplayPopoverState extends State<SessionDisplayPopover> {
   List<String> _availableCodecs = const ['auto', 'vp9'];
   Resolution? _localResolution;
   int _localMonitorCount = 1;
+  bool _autoSpanAllMonitors = false;
   bool _showAdvanced = false;
   bool _loading = true;
 
@@ -157,6 +159,9 @@ class _SessionDisplayPopoverState extends State<SessionDisplayPopover> {
             bind.sessionGetToggleOptionSync(sessionId: sid, arg: kOptionI444);
         _localResolution = localRes;
         _localMonitorCount = localMonitors;
+        _autoSpanAllMonitors =
+            bind.sessionGetUseAllMyDisplaysForTheRemoteSession(sessionId: sid) ==
+                'Y';
         _loading = false;
       });
     } catch (_) {
@@ -375,14 +380,45 @@ class _SessionDisplayPopoverState extends State<SessionDisplayPopover> {
     );
   }
 
+  /// One-shot span across all local monitors WITHOUT modifying the persistent
+  /// `use_all_my_displays_for_the_remote_session` peer setting.
   Future<void> _spanAcrossLocalMonitors() async {
     widget.onClose();
+    if (!pi.isSupportMultiDisplay || pi.displays.length <= 1) return;
+    final screenRectList = await getScreenRectList();
+    if (screenRectList.length <= 1) {
+      showToast('本机当前仅检测到 1 块显示器');
+      return;
+    }
+
+    bind.sessionSwitchDisplay(
+      isDesktop: isDesktop,
+      sessionId: ffi.sessionId,
+      value: Int32List.fromList([0]),
+    );
+    pi.currentDisplay = 0;
+    try {
+      CurrentDisplayState.find(widget.id).value = 0;
+    } catch (_) {}
+    await tryMoveToScreenAndSetFullscreen(screenRectList[0]);
+
+    final count = pi.displays.length < screenRectList.length
+        ? pi.displays.length
+        : screenRectList.length;
+    for (var i = 1; i < count; i++) {
+      openMonitorInNewTabOrWindow(i, widget.id, pi,
+          screenRect: screenRectList[i]);
+    }
+    showToast('已将远端屏幕临时铺满本机 $count 块显示器');
+  }
+
+  Future<void> _toggleAutoSpanAllMonitors(bool enabled) async {
+    setState(() => _autoSpanAllMonitors = enabled);
     await bind.sessionSetUseAllMyDisplaysForTheRemoteSession(
       sessionId: ffi.sessionId,
-      value: 'Y',
+      value: enabled ? 'Y' : '',
     );
-    await ffi.ffiModel.tryUseAllMyDisplaysForTheRemoteSession(widget.id);
-    showToast('已将远端屏幕铺满本机全部显示器');
+    showToast(enabled ? '已开启：下次连接自动铺满多屏' : '已关闭：下次连接不再自动铺满多屏');
   }
 
   @override
@@ -824,6 +860,10 @@ class _SessionDisplayPopoverState extends State<SessionDisplayPopover> {
                       pi.isSupportMultiDisplay &&
                       _localMonitorCount > 1)
                   ? () => unawaited(_spanAcrossLocalMonitors())
+                  : null,
+              autoSpanAllMonitors: _autoSpanAllMonitors,
+              onToggleAutoSpanAllMonitors: (!isWeb && pi.isSupportMultiDisplay)
+                  ? (next) => unawaited(_toggleAutoSpanAllMonitors(next))
                   : null,
             );
           }),

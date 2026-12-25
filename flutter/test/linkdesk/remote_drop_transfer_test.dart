@@ -7,25 +7,70 @@ import 'package:path/path.dart' as p;
 
 void main() {
   group('Remote drop transfer path & formatting helpers', () {
-    test('resolves Desktop first and home fallback for Windows and POSIX', () {
+    test('resolves Desktop, Windows OneDrive Desktop, and home fallback', () {
       final win = resolveRemoteDropCandidates(
         r'C:\Users\Alice\',
         isRemoteWindows: true,
       );
-      expect(win.length, 2);
+      expect(win.length, 3);
       expect(win[0].label, '对方桌面');
       expect(win[0].path, r'C:\Users\Alice\Desktop');
-      expect(win[1].label, '对方主目录');
-      expect(win[1].path, r'C:\Users\Alice\');
+      expect(win[1].label, '对方桌面');
+      expect(win[1].path, r'C:\Users\Alice\OneDrive\Desktop');
+      expect(win[2].label, '对方主目录');
+      expect(win[2].path, r'C:\Users\Alice\');
 
       final mac = resolveRemoteDropCandidates(
         '/Users/alice',
         isRemoteWindows: false,
       );
+      expect(mac.length, 2);
       expect(mac[0].path, '/Users/alice/Desktop');
       expect(mac[1].path, '/Users/alice');
 
       expect(resolveRemoteDropCandidates('', isRemoteWindows: true), isEmpty);
+    });
+
+    test(
+        'selectBestRemoteDropTarget prefers populated OneDrive Desktop when standard Desktop is empty or missing',
+        () async {
+      final redirected = await selectBestRemoteDropTarget(
+        remoteHome: r'C:\Users\Alice',
+        isRemoteWindows: true,
+        probeEntryCount: (dir) async {
+          if (dir == r'C:\Users\Alice\Desktop') return 0;
+          if (dir == r'C:\Users\Alice\OneDrive\Desktop') return 5;
+          return null;
+        },
+      );
+      expect(redirected.path, r'C:\Users\Alice\OneDrive\Desktop');
+
+      final standard = await selectBestRemoteDropTarget(
+        remoteHome: r'C:\Users\Alice',
+        isRemoteWindows: true,
+        probeEntryCount: (dir) async {
+          if (dir == r'C:\Users\Alice\Desktop') return 3;
+          if (dir == r'C:\Users\Alice\OneDrive\Desktop') return 9;
+          return null;
+        },
+      );
+      expect(standard.path, r'C:\Users\Alice\Desktop');
+
+      final fallbackHome = await selectBestRemoteDropTarget(
+        remoteHome: r'C:\Users\Alice',
+        isRemoteWindows: true,
+        probeEntryCount: (_) async => null,
+      );
+      expect(fallbackHome.path, r'C:\Users\Alice');
+      expect(fallbackHome.label, '对方主目录');
+    });
+
+    test('isChannelDisconnectError detects severed transfer channel errors', () {
+      expect(isChannelDisconnectError('Connection reset by peer'), isTrue);
+      expect(isChannelDisconnectError('channel closed'), isTrue);
+      expect(isChannelDisconnectError('Request timed out'), isTrue);
+      expect(isChannelDisconnectError('Permission denied'), isFalse);
+      expect(isChannelDisconnectError('skipped'), isFalse);
     });
 
     test('builds common quick folders for file manager shortcuts', () {

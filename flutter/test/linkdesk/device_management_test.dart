@@ -209,6 +209,57 @@ void main() {
       expect(saved!.lanAddress, isEmpty);
     });
 
+    testWidgets(
+        'collapsing advanced multi-route section preserves all configured routes on save',
+        (tester) async {
+      SmartDevice? saved;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: ElevatedButton(
+                onPressed: () async {
+                  saved = await showLinkDeskDeviceEditorDialog(context);
+                },
+                child: const Text('AddMulti'),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('AddMulti'));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(find.byType(TextField).at(0), '双线路主机');
+      // Expand advanced multi-route section and fill both LAN + ID.
+      await tester.tap(find.text('高级选项（多线路直连加速与备注）'));
+      await tester.pumpAndSettle();
+
+      final advFields = find.byType(TextField);
+      await tester.enterText(advFields.at(1), '192.168.1.88');
+      await tester.enterText(advFields.at(3), '123456789');
+      await tester.pump();
+
+      // Collapse advanced section again before saving (scroll into view in 800x600 test viewport).
+      final advToggle = find.text('高级选项（多线路直连加速与备注）');
+      await tester.ensureVisible(advToggle);
+      await tester.pumpAndSettle();
+      await tester.tap(advToggle);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('gdesk_multi_route_summary_card')),
+          findsOneWidget);
+
+      await tester.ensureVisible(find.text('保存'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('保存'));
+      await tester.pumpAndSettle();
+
+      expect(saved, isNotNull);
+      expect(saved!.lanAddress, '192.168.1.88');
+      expect(saved!.rustdeskId, '123456789');
+    });
+
     testWidgets('AllDevicesView supports live search and group pill filtering',
         (tester) async {
       late Directory tmp;

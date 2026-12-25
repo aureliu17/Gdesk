@@ -124,6 +124,32 @@ class _DeviceEditorDialogState extends State<_DeviceEditorDialog> {
     super.dispose();
   }
 
+  List<({String label, String value})> _configuredRoutesSnapshot() {
+    final list = <({String label, String value})>[];
+    final lan = SmartRouteClassifier.normalizeInput(_lanCtrl.text);
+    final ts = SmartRouteClassifier.normalizeInput(_tsCtrl.text);
+    final rid = SmartRouteClassifier.normalizeInput(_idCtrl.text);
+    if (lan.isNotEmpty) list.add((label: '局域网', value: lan));
+    if (ts.isNotEmpty) list.add((label: 'Tailscale', value: ts));
+    if (rid.isNotEmpty) list.add((label: '设备号', value: rid));
+    return list;
+  }
+
+  void _toggleAdvanced() {
+    final nextShow = !_showAdvanced;
+    if (!nextShow) {
+      // Sync single configured route back to primary field when collapsing
+      // so collapsing never drops or desyncs routes edited in advanced mode.
+      final routes = _configuredRoutesSnapshot();
+      if (routes.length == 1) {
+        _primaryCtrl.text = routes.first.value;
+      } else if (routes.isEmpty) {
+        _primaryCtrl.clear();
+      }
+    }
+    setState(() => _showAdvanced = nextShow);
+  }
+
   void _onPrimaryChanged(String raw) {
     if (_errorMsg != null) {
       setState(() => _errorMsg = null);
@@ -190,9 +216,11 @@ class _DeviceEditorDialogState extends State<_DeviceEditorDialog> {
     var ts = SmartRouteClassifier.normalizeInput(_tsCtrl.text);
     var rid = SmartRouteClassifier.normalizeInput(_idCtrl.text);
 
-    // Ensure primary field input is always reflected even if pasted directly.
+    // Ensure primary field input is reflected ONLY when in single-route mode
+    // (never overwrite multiple routes configured in advanced mode).
     final primaryRaw = _primaryCtrl.text.trim();
-    if (!_showAdvanced && primaryRaw.isNotEmpty) {
+    final currentRoutes = _configuredRoutesSnapshot();
+    if (!_showAdvanced && currentRoutes.length <= 1 && primaryRaw.isNotEmpty) {
       final cleaned = SmartRouteClassifier.normalizeInput(primaryRaw);
       final kind = SmartRouteClassifier.classifyAddress(cleaned);
       lan = kind == SmartRouteKind.lan ? cleaned : '';
@@ -343,6 +371,9 @@ class _DeviceEditorDialogState extends State<_DeviceEditorDialog> {
   Widget build(BuildContext context) {
     final p = ApplePalette.of(context);
     final badge = _primaryDetectedBadge();
+    final configuredRoutes = _configuredRoutesSnapshot();
+    final hasMultiRoutesCollapsed =
+        !_showAdvanced && configuredRoutes.length > 1;
 
     return Dialog(
       backgroundColor: p.card,
@@ -366,7 +397,41 @@ class _DeviceEditorDialogState extends State<_DeviceEditorDialog> {
               _field(p, '设备名称', _nameCtrl, '例如：家里的台式机、公司 Mac',
                   mono: false),
               const SizedBox(height: 14),
-              if (!_showAdvanced) ...[
+              if (hasMultiRoutesCollapsed) ...[
+                InkWell(
+                  key: const Key('gdesk_multi_route_summary_card'),
+                  borderRadius: BorderRadius.circular(AppleRadius.sm),
+                  onTap: _toggleAdvanced,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 12, vertical: 10),
+                    decoration: BoxDecoration(
+                      color: p.controlFill,
+                      borderRadius: BorderRadius.circular(AppleRadius.sm),
+                      border: Border.all(color: p.hairline),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(Icons.alt_route_rounded,
+                            size: 15, color: p.accent),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            '已配置 ${configuredRoutes.length} 条线路：${configuredRoutes.map((r) => r.label).join(' + ')}',
+                            style: AppleText.body(p, size: 13),
+                          ),
+                        ),
+                        Text(
+                          '展开修改',
+                          style: AppleText.caption(p, size: 12)
+                              .copyWith(color: p.accent),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 14),
+              ] else if (!_showAdvanced) ...[
                 _field(
                   p,
                   '设备号或连接地址',
@@ -447,7 +512,7 @@ class _DeviceEditorDialogState extends State<_DeviceEditorDialog> {
               const SizedBox(height: 14),
               InkWell(
                 borderRadius: BorderRadius.circular(AppleRadius.sm),
-                onTap: () => setState(() => _showAdvanced = !_showAdvanced),
+                onTap: _toggleAdvanced,
                 child: Padding(
                   padding: const EdgeInsets.symmetric(vertical: 4),
                   child: Row(

@@ -50,6 +50,8 @@ class SessionMultiDisplaySection extends StatelessWidget {
     this.onOpenInNewWindow,
     this.onSelectAllDisplays,
     this.onSpanAllLocalMonitors,
+    this.autoSpanAllMonitors = false,
+    this.onToggleAutoSpanAllMonitors,
     this.privacyLocked = false,
   });
 
@@ -61,6 +63,8 @@ class SessionMultiDisplaySection extends StatelessWidget {
   final ValueChanged<int>? onOpenInNewWindow;
   final VoidCallback? onSelectAllDisplays;
   final VoidCallback? onSpanAllLocalMonitors;
+  final bool autoSpanAllMonitors;
+  final ValueChanged<bool>? onToggleAutoSpanAllMonitors;
   final bool privacyLocked;
 
   @override
@@ -70,6 +74,12 @@ class SessionMultiDisplaySection extends StatelessWidget {
         monitors.length > 1 &&
         onSpanAllLocalMonitors != null &&
         !privacyLocked;
+    final showAutoSpanToggle = onToggleAutoSpanAllMonitors != null &&
+        !privacyLocked &&
+        (autoSpanAllMonitors ||
+            (supportsMultiWindow &&
+                localMonitorCount > 1 &&
+                monitors.length > 1));
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -117,7 +127,7 @@ class SessionMultiDisplaySection extends StatelessWidget {
             ],
           ],
         ),
-        if (supportsMultiWindow || canSpanAll) ...[
+        if (supportsMultiWindow || canSpanAll || showAutoSpanToggle) ...[
           const SizedBox(height: 7),
           Wrap(
             spacing: 6,
@@ -136,6 +146,16 @@ class SessionMultiDisplaySection extends StatelessWidget {
                   label: '铺满我的 $localMonitorCount 块屏',
                   highlight: true,
                   onTap: onSpanAllLocalMonitors,
+                ),
+              if (showAutoSpanToggle)
+                _DisplayActionPill(
+                  icon: autoSpanAllMonitors
+                      ? Icons.check_circle_outline_rounded
+                      : Icons.auto_awesome_motion_outlined,
+                  label: autoSpanAllMonitors ? '下次自动铺满：开' : '下次自动铺满',
+                  active: autoSpanAllMonitors,
+                  onTap: () =>
+                      onToggleAutoSpanAllMonitors!(!autoSpanAllMonitors),
                 ),
             ],
           ),

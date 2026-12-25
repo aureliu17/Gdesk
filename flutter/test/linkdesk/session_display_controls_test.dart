@@ -90,21 +90,30 @@ void main() {
 
     testWidgets('hides span-all pill when local machine has only 1 monitor',
         (tester) async {
+      bool? toggled;
       await tester.pumpWidget(_wrapDark(
         SessionMultiDisplaySection(
           monitors: monitors,
           isAllDisplaysSelected: false,
           supportsMultiWindow: true,
           localMonitorCount: 1,
+          autoSpanAllMonitors: true,
           onSelectInSameWindow: (_) {},
           onOpenInNewWindow: (_) {},
           onSelectAllDisplays: () {},
           onSpanAllLocalMonitors: () {},
+          onToggleAutoSpanAllMonitors: (next) => toggled = next,
         ),
       ));
 
       expect(find.text('合并查看全部屏'), findsOneWidget);
       expect(find.textContaining('铺满我的'), findsNothing);
+      // Even with 1 local monitor, an already-enabled auto-span setting remains
+      // visible so users can turn it off instead of being stuck.
+      expect(find.text('下次自动铺满：开'), findsOneWidget);
+      await tester.tap(find.text('下次自动铺满：开'));
+      await tester.pump();
+      expect(toggled, isFalse);
     });
 
     testWidgets('blocks switching and pop-out when privacy mode locks displays',
